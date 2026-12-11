@@ -122,7 +122,10 @@ let contains ~needle haystack =
   nl = 0 || aux 0
 
 let test_render_drops_emptied_container () =
-  (* Removing every device leaves an empty "Devices" collection; the renderer skips it. *)
+  (* Removing every device empties the "Devices" collection, which empties the
+     Modified track that held only it. render's prune pass drops both: a Modified
+     container with no surviving children carries no information. (Added/Removed
+     containers would stay.) *)
   let cfg = cfg_with [
       { domain_type = DTDevice; name = "DJMFilter" };
       { domain_type = DTDevice; name = "kHs Gain" };
@@ -131,7 +134,7 @@ let test_render_drops_emptied_container () =
   let output = render cfg (sample_views ()) in
   Alcotest.(check bool) "no Devices header in output" false
     (contains ~needle:"Devices" output);
-  Alcotest.(check bool) "track header still present" true
+  Alcotest.(check bool) "emptied Modified track header dropped" false
     (contains ~needle:"1 BEAT" output)
 
 let tests = [

@@ -1311,12 +1311,16 @@ module PluginDevice = struct
         ~of_patch:(fun (p : Patch.t) -> p.params)
         ~build_item:build_param_item
         ~domain_type:(B.domain_type_of_name "DTParam");
+      (* PluginDesc holds the plugin's internal/opaque state (processor_state blob, uid,
+         plugin type). These are device *parameters*, not device identity, so classify them
+         DTParam — re-saving a project churns processor_state and would otherwise surface a
+         "<state> -> <state>" change on every plugin. Device identity stays in the section name. *)
       B.Spec.child ~name:"PluginDesc"
         ~of_value:(fun (d : t) -> d.desc)
         ~of_patch:(fun (p : Patch.t) -> p.desc)
-        ~build_value_children:(fun ct desc -> PD.build_value_fields ct desc)
-        ~build_patch_children:(fun p -> PD.build_patch_fields p)
-        ~domain_type:(B.domain_type_of_name "DTDevice");
+        ~build_value_children:(fun ct desc -> PD.build_value_fields ~domain_type:(B.domain_type_of_name "DTParam") ct desc)
+        ~build_patch_children:(fun p -> PD.build_patch_fields ~domain_type:(B.domain_type_of_name "DTParam") p)
+        ~domain_type:(B.domain_type_of_name "DTParam");
     ]
     let build_value_fields ?(domain_type = B.domain_type_of_name "DTDevice") ct v =
       B.build_value_field_views field_specs ct v ~domain_type

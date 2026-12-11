@@ -391,6 +391,9 @@ let compact = {
     (* Clips: Summary to show counts without individual clip details *)
     { domain_type = DTClip; override = uniform_override Summary; };
 
+    (* Song blocks (session grouped by ">>" scene markers): show the music -> track skeleton *)
+    { domain_type = DTSong; override = uniform_override Compact; };
+
     (* Devices: Summary to show counts without individual device details *)
     { domain_type = DTDevice; override = uniform_override Summary; };
 
@@ -517,6 +520,8 @@ let quiet = {
   type_overrides = [
     { domain_type = DTLiveset; override = uniform_override Compact; };
     { domain_type = DTTakeClip; override = uniform_override Ignore; };
+    (* Song blocks: keep the music -> track -> clip hierarchy visible *)
+    { domain_type = DTSong; override = uniform_override Compact; };
   ];
 
   (* Low limit for minimal output *)
@@ -671,6 +676,8 @@ let mixing = {
     { domain_type = DTClip; override = uniform_override Ignore; };
     { domain_type = DTArrangementClip; override = uniform_override Ignore; };
     { domain_type = DTTakeClip; override = uniform_override Ignore; };
+    (* Song blocks: pointless when clips are ignored *)
+    { domain_type = DTSong; override = uniform_override Ignore; };
 
     (* Loop: Ignore - loop settings not relevant for mixing *)
     { domain_type = DTLoop; override = uniform_override Ignore; };
@@ -747,6 +754,9 @@ let composer = {
 
     (* Tracks: show structure with clip sections visible *)
     { domain_type = DTTrack; override = uniform_override Compact; };
+
+    (* Song blocks: show the music -> track skeleton (clips render Full below) *)
+    { domain_type = DTSong; override = uniform_override Compact; };
 
     (* Liveset: show top-level structure *)
     { domain_type = DTLiveset; override = uniform_override Compact; };
@@ -881,6 +891,7 @@ let domain_type_to_string (dt : domain_type) : string =
   | DTTrack -> "Track"
   | DTDevice -> "Device"
   | DTClip -> "Clip"
+  | DTSong -> "Song"
   | DTArrangementClip -> "ArrangementClip"
   | DTTakeClip -> "TakeClip"
   | DTAutomation -> "Automation"

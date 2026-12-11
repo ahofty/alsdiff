@@ -668,6 +668,7 @@ module DeviceViewSpecB : Alsdiff_view_spec_types.View_spec_types.S
     | "DTTrack" -> DTTrack
     | "DTDevice" -> DTDevice
     | "DTClip" -> DTClip
+    | "DTSong" -> DTSong
     | "DTArrangementClip" -> DTArrangementClip
     | "DTTakeClip" -> DTTakeClip
     | "DTAutomation" -> DTAutomation
@@ -974,6 +975,241 @@ let create_main_track_item
     ~domain_type:DTTrack c
 
 
+(* ==================== Session clips grouped by song block ==================== *)
+(* When both files name scenes with the ">>" marker (see Song_blocks), session-view clip
+   changes are regrouped under a "Session (por música)" section: song -> track -> clip.
+   The per-track "Session Clips" collections are stripped to avoid duplication. *)
+
+type song_key =
+  | SongKey of string
+  | HeaderKey       (* scenes before the first ">>" block *)
+  | UnknownSceneKey (* clip slot id not found in either scene table *)
+
+type session_entry = {
+  entry_key : song_key;
+  entry_position : int; (* sort key within a song: relative scene position *)
+  entry_item : item;
+}
+
+(** [merge_change_types changes] collapses children change types into the container's:
+    all-equal wins, mixed becomes Modified. *)
+let merge_change_types (changes : change_type list) : change_type =
+  match changes with
+  | [] -> Unchanged
+  | first :: rest -> if List.for_all (fun c -> c = first) rest then first else Modified
+
+(** [make_session_entry] resolves the clip's scene (slot id = scene id) against the song
+    tables and relabels the clip item as "MidiClip @ cena 3/40 (scene name): clip name". *)
+let make_session_entry
+    ~(old_songs : Song_blocks.t)
+    ~(new_songs : Song_blocks.t)
+    ~(clip_type : string)
+    ~(id : int)
+    ~(clip_name : string option)
+    ~(is_removed : bool)
+    (clip_item : item)
+  : session_entry =
+  let info =
+    if is_removed then Song_blocks.lookup old_songs id
+    else
+      match Song_blocks.lookup new_songs id with
+      | Some i -> Some i
+      | None -> Song_blocks.lookup old_songs id
+  in
+  match info with
+  | Some i ->
+    let label = Printf.sprintf "%s @ cena %d/%d" clip_type i.position i.total in
+    let label = if i.scene_name = "" then label else Printf.sprintf "%s (%s)" label i.scene_name in
+    let label = match clip_name with
+      | Some n -> Printf.sprintf "%s: %s" label n
+      | None -> label
+    in
+    { entry_key = (match i.song with Some s -> SongKey s | None -> HeaderKey);
+      entry_position = i.position;
+      entry_item = { clip_item with name = label } }
+  | None ->
+    { entry_key = UnknownSceneKey; entry_position = id; entry_item = clip_item }
+
+let midi_session_entries ~note_name_style ~format_time ~old_songs ~new_songs
+    (changes : (Clip.MidiClip.t, Clip.MidiClip.Patch.t) structured_change list)
+  : session_entry list =
+  changes |> List.filter_map (fun cc ->
+      match cc with
+      | `Unchanged -> None
+      | `Added cl | `Removed cl ->
+        let clip_item = create_midi_clip_item ~note_name_style ~format_time cc in
+        Some (make_session_entry ~old_songs ~new_songs ~clip_type:"MidiClip"
+                ~id:cl.Clip.MidiClip.id ~clip_name:(Some cl.Clip.MidiClip.name)
+                ~is_removed:(match cc with `Removed _ -> true | _ -> false) clip_item)
+      | `Modified p ->
+        let clip_item = create_midi_clip_item ~note_name_style ~format_time cc in
+        let clip_name = match p.Clip.MidiClip.Patch.name with
+          | `Modified { newval; _ } -> Some newval
+          | `Unchanged -> None
+        in
+        Some (make_session_entry ~old_songs ~new_songs ~clip_type:"MidiClip"
+                ~id:p.Clip.MidiClip.Patch.id ~clip_name ~is_removed:false clip_item))
+
+let audio_session_entries ~format_time ~old_songs ~new_songs
+    (changes : (Clip.AudioClip.t, Clip.AudioClip.Patch.t) structured_change list)
+  : session_entry list =
+  changes |> List.filter_map (fun cc ->
+      match cc with
+      | `Unchanged -> None
+      | `Added cl | `Removed cl ->
+        let clip_item = create_audio_clip_item ~format_time cc in
+        Some (make_session_entry ~old_songs ~new_songs ~clip_type:"AudioClip"
+                ~id:cl.Clip.AudioClip.id ~clip_name:(Some cl.Clip.AudioClip.name)
+                ~is_removed:(match cc with `Removed _ -> true | _ -> false) clip_item)
+      | `Modified p ->
+        let clip_item = create_audio_clip_item ~format_time cc in
+        let clip_name = match p.Clip.AudioClip.Patch.name with
+          | `Modified { newval; _ } -> Some newval
+          | `Unchanged -> None
+        in
+        Some (make_session_entry ~old_songs ~new_songs ~clip_type:"AudioClip"
+                ~id:p.Clip.AudioClip.Patch.id ~clip_name ~is_removed:false clip_item))
+
+(** [session_entries_of_track_change] extracts the changed session clips of one track,
+    labeled like the regular track sections. Main and Return tracks have no session view. *)
+let session_entries_of_track_change ~note_name_style ~format_time ~old_songs ~new_songs
+    (tc : (Track.t, Track.Patch.t) structured_change)
+  : (string * session_entry list) option =
+  let midi = midi_session_entries ~note_name_style ~format_time ~old_songs ~new_songs in
+  let audio = audio_session_entries ~format_time ~old_songs ~new_songs in
+  match tc with
+  | `Added (Track.Midi t) ->
+    Some (MidiTrackVS.build_section_name (`Added t),
+          midi (List.map (fun cl -> `Added cl) t.Track.MidiTrack.session_clips))
+  | `Removed (Track.Midi t) ->
+    Some (MidiTrackVS.build_section_name (`Removed t),
+          midi (List.map (fun cl -> `Removed cl) t.Track.MidiTrack.session_clips))
+  | `Modified (Track.Patch.MidiPatch pt) ->
+    Some (MidiTrackVS.build_section_name (`Modified pt),
+          midi pt.Track.MidiTrack.Patch.session_clips)
+  | `Added (Track.Audio t) ->
+    Some (AudioTrackVS.build_section_name (`Added t),
+          audio (List.map (fun cl -> `Added cl) t.Track.AudioTrack.session_clips))
+  | `Removed (Track.Audio t) ->
+    Some (AudioTrackVS.build_section_name (`Removed t),
+          audio (List.map (fun cl -> `Removed cl) t.Track.AudioTrack.session_clips))
+  | `Added (Track.Group t) ->
+    Some (AudioTrackVS.build_section_name ~type_label:"Group" (`Added t),
+          audio (List.map (fun cl -> `Added cl) t.Track.AudioTrack.session_clips))
+  | `Removed (Track.Group t) ->
+    Some (AudioTrackVS.build_section_name ~type_label:"Group" (`Removed t),
+          audio (List.map (fun cl -> `Removed cl) t.Track.AudioTrack.session_clips))
+  | `Modified (Track.Patch.AudioPatch pt) ->
+    Some (AudioTrackVS.build_section_name (`Modified pt),
+          audio pt.Track.AudioTrack.Patch.session_clips)
+  | `Added (Track.Return _) | `Removed (Track.Return _)
+  | `Added (Track.Main _) | `Removed (Track.Main _) | `Modified (Track.Patch.MainPatch _)
+  | `Unchanged -> None
+
+(** [create_session_by_song_section] builds the "Session (por música)" item, or [None]
+    when either file doesn't use the ">>" scene notation or no session clip changed. *)
+let create_session_by_song_section
+    ?(note_name_style : note_display_style = default_note_name_style)
+    ?(format_time : dual_time_formatter = default_dual_time_formatter)
+    (c : (Liveset.t, Liveset.Patch.t) structured_change)
+  : item option =
+  let old_scenes, new_scenes = match c with
+    | `Added ls | `Removed ls -> (ls.Liveset.scenes, ls.Liveset.scenes)
+    | `Modified p -> (p.Liveset.Patch.old_scenes, p.Liveset.Patch.new_scenes)
+    | `Unchanged -> ([], [])
+  in
+  match Song_blocks.detect old_scenes, Song_blocks.detect new_scenes with
+  | None, _ | _, None -> None
+  | Some old_songs, Some new_songs ->
+    let track_changes = match c with
+      | `Added ls -> ls.Liveset.tracks |> List.map (fun t -> `Added t)
+      | `Removed ls -> ls.Liveset.tracks |> List.map (fun t -> `Removed t)
+      | `Modified p -> p.Liveset.Patch.tracks
+      | `Unchanged -> []
+    in
+    let per_track =
+      track_changes
+      |> List.filter_map
+        (session_entries_of_track_change ~note_name_style ~format_time ~old_songs ~new_songs)
+      |> List.filter (fun (_, entries) -> entries <> [])
+    in
+    if per_track = [] then None
+    else begin
+      let new_labels = Song_blocks.song_labels new_songs in
+      let old_only_labels =
+        Song_blocks.song_labels old_songs
+        |> List.filter (fun s -> not (List.mem s new_labels))
+      in
+      let song_keys =
+        List.map (fun s -> SongKey s) (new_labels @ old_only_labels)
+        @ [HeaderKey; UnknownSceneKey]
+      in
+      let block_scene_count label =
+        let find (t : Song_blocks.t) =
+          List.find_opt (fun (b : Song_blocks.block) -> b.label = label) t.blocks
+        in
+        match find new_songs, find old_songs with
+        | Some b, _ | None, Some b -> Some b.Song_blocks.scene_count
+        | None, None -> None
+      in
+      let song_items =
+        song_keys
+        |> List.filter_map (fun key ->
+            let track_items =
+              per_track
+              |> List.filter_map (fun (track_label, entries) ->
+                  let clips =
+                    entries
+                    |> List.filter (fun e -> e.entry_key = key)
+                    |> List.sort (fun a b -> compare a.entry_position b.entry_position)
+                  in
+                  if clips = [] then None
+                  else
+                    let change =
+                      merge_change_types (List.map (fun e -> e.entry_item.change) clips)
+                    in
+                    Some { name = track_label; change; domain_type = DTTrack;
+                           children = List.map (fun e -> Item e.entry_item) clips })
+            in
+            if track_items = [] then None
+            else
+              let name = match key with
+                | SongKey s ->
+                  (match block_scene_count s with
+                   | Some n -> Printf.sprintf ">> %s (%d cenas)" s n
+                   | None -> Printf.sprintf ">> %s" s)
+                | HeaderKey -> "(cabeçalho — antes do 1º bloco)"
+                | UnknownSceneKey -> "(cenas desconhecidas)"
+              in
+              let change = merge_change_types (List.map (fun (it : item) -> it.change) track_items) in
+              Some { name; change; domain_type = DTSong;
+                     children = List.map (fun it -> Item it) track_items })
+      in
+      match song_items with
+      | [] -> None
+      | _ ->
+        let change = merge_change_types (List.map (fun (it : item) -> it.change) song_items) in
+        Some { name = "Session (por música)"; change; domain_type = DTSong;
+               children = List.map (fun it -> Item it) song_items }
+    end
+
+(** [strip_session_clips_from_track v] removes the per-track "Session Clips" collection
+    (shown under "Session (por música)" instead). Drops Modified tracks left with no
+    other change; Added/Removed tracks stay visible even if emptied. *)
+let strip_session_clips_from_track (v : view) : view option =
+  match v with
+  | Item it ->
+    let children =
+      it.children
+      |> List.filter (function
+          | Collection col -> not (col.domain_type = DTClip && col.name = "Session Clips")
+          | _ -> true)
+    in
+    if children = [] && it.change = Modified then None
+    else Some (Item { it with children })
+  | v -> Some v
+
+
 (* ==================== Liveset View ==================== *)
 
 let locator_field_specs ?(format_time = default_dual_time_formatter) () : (Liveset.Locator.t, Liveset.Locator.Patch.t) unified_field_spec list = [
@@ -1154,6 +1390,7 @@ let liveset_field_specs : (Liveset.t, Liveset.Patch.t) unified_field_spec list =
 let create_liveset_item
     ?(note_name_style : note_display_style = default_note_name_style)
     ?(format_time : dual_time_formatter = default_dual_time_formatter)
+    ?(group_session_by_song : bool = true)
     (c : (Liveset.t, Liveset.Patch.t) structured_change)
   : item =
 
@@ -1219,13 +1456,28 @@ let create_liveset_item
       ~domain_type:DTLocator
   in
 
+  (* Session clips grouped by song block (only when both files use the ">>" notation).
+     When active, the per-track "Session Clips" collections are stripped to avoid
+     showing the same clips twice. *)
+  let session_by_song =
+    if group_session_by_song then
+      create_session_by_song_section ~note_name_style ~format_time c
+    else None
+  in
+  let tracks_items = build_liveset_tracks_items ~get_pointee_name ~note_name_style ~format_time c in
+  let tracks_items = match session_by_song with
+    | Some _ -> List.filter_map strip_session_clips_from_track tracks_items
+    | None -> tracks_items
+  in
+
   (* Combine all children *)
   let children =
     atomic_children
     @ (version_item |> Option.map (fun i -> Item i) |> option_to_list)
     @ (main_track_item |> Option.map (fun i -> Item i) |> option_to_list)
-    @ build_liveset_tracks_items ~get_pointee_name ~note_name_style ~format_time c
+    @ tracks_items
     @ build_liveset_returns_items ~get_pointee_name ~note_name_style ~format_time c
+    @ (session_by_song |> Option.map (fun i -> Item i) |> option_to_list)
     @ (locators_collection |> Option.map (fun c -> Collection c) |> option_to_list)
   in
 

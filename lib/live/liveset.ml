@@ -19,6 +19,24 @@ module Locator = struct
     | _ -> raise (Xml.Xml_error (xml, "Invalid XML element for creating Locator"))
 end
 
+module Scene = struct
+  (* Scenes are presentation context for session-view clips (the ClipSlot id of a session
+     clip equals its Scene id), not diffed content — so no PPX derives here. List order
+     follows the XML, which is the scene order in Live. *)
+  type t = {
+    id : int;
+    name : string;
+  }
+
+  let create (xml : Xml.t) : t =
+    match xml with
+    | Xml.Element { name = "Scene"; _ } ->
+      let id = Xml.get_int_attr "Id" xml in
+      let name = Upath.get_attr_opt "/Name" "Value" xml |> Option.value ~default:"" in
+      { id; name }
+    | _ -> raise (Xml.Xml_error (xml, "Invalid XML element for creating Scene"))
+end
+
 module Version = struct
   type t = {
     major : string;
@@ -48,6 +66,7 @@ type t = {
   returns : Track.t list;       (* only Return tracks *)
   main : Track.t;
   locators : Locator.t list;
+  scenes : Scene.t list;
   pointees : pointee IntHashtbl.t;
 }
 
@@ -268,7 +287,18 @@ let create (xml : Xml.t) (file_path : string) : t =
     with Upath.Path_not_found (_, _) -> []
   in
 
-  (* 8. Create initial liveset record *)
+  (* 8. Parse scenes (session view rows; context for grouping session clips) *)
+  let scenes =
+    try
+      let scenes_xml = Upath.find "Scenes" liveset_xml |> snd in
+      Xml.get_childs scenes_xml
+      |> List.filter_map (function
+          | Xml.Element { name = "Scene"; _ } as scene_xml -> Some (Scene.create scene_xml)
+          | _ -> None)
+    with Upath.Path_not_found (_, _) -> []
+  in
+
+  (* 9. Create initial liveset record *)
   let liveset = {
     name;
     version;
@@ -277,13 +307,14 @@ let create (xml : Xml.t) (file_path : string) : t =
     returns;
     main;
     locators;
+    scenes;
     pointees = IntHashtbl.create 512  (* Initial size estimate *)
   } in
 
-  (* 9. Build pointees table *)
+  (* 10. Build pointees table *)
   build_pointees_table liveset;
 
-  (* 10. Return the fully initialized liveset *)
+  (* 11. Return the fully initialized liveset *)
   liveset
 
 module Patch = struct
@@ -298,6 +329,10 @@ module Patch = struct
     (* Pointees tables for name resolution in all change types *)
     old_pointees : pointee IntHashtbl.t;
     new_pointees : pointee IntHashtbl.t;
+    (* Scene lists from both sides, for session-clip grouping by song block.
+       Like pointees: display metadata, not diffed content. *)
+    old_scenes : Scene.t list;
+    new_scenes : Scene.t list;
   }
 
   let is_empty p =
@@ -344,6 +379,8 @@ let diff (old_liveset : t) (new_liveset : t) : Patch.t =
     locators = locators_changes;
     old_pointees = IntHashtbl.copy old_liveset.pointees;
     new_pointees = IntHashtbl.copy new_liveset.pointees;
+    old_scenes = old_liveset.scenes;
+    new_scenes = new_liveset.scenes;
   }
 
 let find_track name liveset =

@@ -232,8 +232,45 @@ let pp cfg fmt view =
 let render_to_string cfg view =
   Fmt.str "%a" (pp_view cfg) view
 
+(* Prune section-like containers whose change is Modified but which, under [config],
+   produce no visible output (every descendant was filtered out by its detail level).
+   Added/Removed containers are kept even when emptied — their mere presence is the
+   signal the reader wants (e.g. "device X added", even with its params hidden).
+   Summary-level nodes and element-like leaves are returned untouched so their
+   counts/names stay intact. This generalises [strip_session_clips_from_track]'s
+   "drop emptied Modified, keep Added/Removed" rule to the whole tree. *)
+let rec prune_view config (v : view) : view option =
+  match v with
+  | Field f ->
+    if should_render_level (get_effective_detail config f.change f.domain_type)
+    then Some v else None
+  | Collection c ->
+    let level = get_effective_detail config c.change c.domain_type in
+    if not (should_render_level level) then None
+    else if level = Summary then Some v
+    else begin
+      let items' = List.filter_map (prune_view config) c.items in
+      match c.change with
+      | Added | Removed -> Some (Collection { c with items = items' })
+      | Modified | Unchanged ->
+        if items' = [] then None else Some (Collection { c with items = items' })
+    end
+  | Item e ->
+    let level = get_effective_detail config e.change e.domain_type in
+    if not (should_render_level level) then None
+    else if level = Summary then Some v
+    else if is_element_like_item e then Some v
+    else begin
+      let children' = List.filter_map (prune_view config) e.children in
+      match e.change with
+      | Added | Removed -> Some (Item { e with children = children' })
+      | Modified | Unchanged ->
+        if children' = [] then None else Some (Item { e with children = children' })
+    end
+
 let render config (views : view list) : string =
   let views = apply_ignore_names config views in
+  let views = List.filter_map (prune_view config) views in
   let buffer = Buffer.create 4096 in
   let ppf = Format.formatter_of_buffer buffer in
   Fmt.set_style_renderer ppf `None;

@@ -375,6 +375,7 @@ let test_external_input_node_created_for_audioin_external () =
         automations = [];
       };
     locators = [];
+    scenes = [];
     pointees = Liveset.IntHashtbl.create 0;
   } in
   (* Create minimal XML structure with LiveSet and Tracks for build_group_info *)

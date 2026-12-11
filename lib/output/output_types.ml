@@ -35,6 +35,7 @@ type domain_type =
   | DTTrack
   | DTDevice
   | DTClip
+  | DTSong
   | DTArrangementClip
   | DTTakeClip
   | DTAutomation
